@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#000000">
+<title>Estela</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #000;
+    color: #fff;
+    font-family: 'Courier New', monospace;
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    touch-action: manipulation;
+  }
+
+  #screen-idle, #screen-record, #screen-process, #screen-result {
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    gap: 20px;
+    padding: 24px;
+  }
+  .active { display: flex !important; }
+
+  /* IDLE */
+  .title {
+    font-size: 11px;
+    letter-spacing: 0.3em;
+    color: #444;
+    text-transform: uppercase;
+    margin-bottom: 8px;
+  }
+  .duration-row {
+    display: flex;
+    gap: 12px;
+  }
+  .dur-btn {
+    background: #111;
+    border: 1px solid #222;
+    color: #888;
+    font-family: 'Courier New', monospace;
+    font-size: 20px;
+    width: 72px;
+    height: 72px;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .dur-btn.selected {
+    border-color: #fff;
+    color: #fff;
+    background: #111;
+  }
+  .dur-btn:active { transform: scale(0.95); }
+
+  .rec-btn {
+    width: 80px;
+    height: 80px;
+    border-radius: 50%;
+    background: #c00;
+    border: none;
+    cursor: pointer;
+    transition: transform 0.1s;
+    margin-top: 8px;
+  }
+  .rec-btn:active { transform: scale(0.92); }
+
+  /* RECORD */
+  #viewfinder {
+    width: 100%;
+    max-width: 400px;
+    aspect-ratio: 1;
+    object-fit: cover;
+    border-radius: 2px;
+    background: #111;
+  }
+  .progress-bar {
+    width: 100%;
+    max-width: 400px;
+    height: 3px;
+    background: #222;
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    background: #c00;
+    width: 0%;
+    transition: width 0.1s linear;
+  }
+  .timer-label {
+    font-size: 13px;
+    color: #555;
+    letter-spacing: 0.2em;
+  }
+
+  /* PROCESS */
+  .status-text {
+    font-size: 12px;
+    color: #444;
+    letter-spacing: 0.2em;
+    text-align: center;
+  }
+  .dots::after {
+    content: '';
+    animation: dots 1.2s infinite;
+  }
+  @keyframes dots {
+    0%   { content: ''; }
+    33%  { content: '.'; }
+    66%  { content: '..'; }
+    100% { content: '...'; }
+  }
+
+  /* RESULT */
+  #result-canvas {
+    width: 100%;
+    max-width: 400px;
+    aspect-ratio: 1;
+    border-radius: 2px;
+    image-rendering: pixelated;
+  }
+  .action-row {
+    display: flex;
+    gap: 16px;
+  }
+  .action-btn {
+    background: #111;
+    border: 1px solid #333;
+    color: #aaa;
+    font-family: 'Courier New', monospace;
+    font-size: 11px;
+    letter-spacing: 0.15em;
+    padding: 14px 24px;
+    border-radius: 2px;
+    cursor: pointer;
+    text-transform: uppercase;
+    transition: all 0.15s;
+  }
+  .action-btn:active { background: #1a1a1a; color: #fff; }
+  .action-btn.primary { border-color: #fff; color: #fff; }
+
+  canvas#hidden { display: none; }
+</style>
+</head>
+<body>
+
+<!-- PANTALLA 1: CONFIGURAR -->
+<div id="screen-idle" class="active">
+  <div class="title">duración</div>
+  <div class="duration-row">
+    <button class="dur-btn selected" data-sec="5">5s</button>
+    <button class="dur-btn" data-sec="7">7s</button>
+    <button class="dur-btn" data-sec="10">10s</button>
+  </div>
+  <button class="rec-btn" id="btn-start" title="Grabar"></button>
+  <div class="title" style="margin-top:4px">grabar</div>
+</div>
+
+<!-- PANTALLA 2: GRABANDO -->
+<div id="screen-record">
+  <video id="viewfinder" autoplay muted playsinline></video>
+  <div class="progress-bar"><div class="progress-fill" id="prog"></div></div>
+  <div class="timer-label" id="timer-label">0.0s</div>
+</div>
+
+<!-- PANTALLA 3: PROCESANDO -->
+<div id="screen-process">
+  <div class="status-text" id="status-text">extrayendo frames<span class="dots"></span></div>
+</div>
+
+<!-- PANTALLA 4: RESULTADO -->
+<div id="screen-result">
+  <canvas id="result-canvas"></canvas>
+  <div class="action-row">
+    <button class="action-btn" id="btn-retry">nueva</button>
+    <button class="action-btn primary" id="btn-save">guardar</button>
+  </div>
+</div>
+
+<canvas id="hidden"></canvas>
+<video id="player" style="display:none" playsinline></video>
+
+<script>
+const SIZE = 128; // resolución de proceso
+let selectedSec = 5;
+let stream = null;
+let mediaRecorder = null;
+let chunks = [];
+
+// ── PANTALLAS ──────────────────────────────────────────────
+function show(id) {
+  document.querySelectorAll('[id^="screen-"]').forEach(s => s.classList.remove('active'));
+  document.getElementById(id).classList.add('active');
+}
+
+// ── SELECCIÓN DURACIÓN ─────────────────────────────────────
+document.querySelectorAll('.dur-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.dur-btn').forEach(b => b.classList.remove('selected'));
+    btn.classList.add('selected');
+    selectedSec = parseInt(btn.dataset.sec);
+  });
+});
+
+// ── INICIAR CÁMARA Y GRABAR ────────────────────────────────
+document.getElementById('btn-start').addEventListener('click', async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: { ideal: 640 }, height: { ideal: 640 } },
+      audio: false
+    });
+    const vf = document.getElementById('viewfinder');
+    vf.srcObject = stream;
+    await vf.play();
+    show('screen-record');
+    startRecording();
+  } catch(e) {
+    alert('No se puede acceder a la cámara: ' + e.message);
+  }
+});
+
+function startRecording() {
+  chunks = [];
+  const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
+    ? 'video/webm;codecs=vp8'
+    : 'video/webm';
+
+  mediaRecorder = new MediaRecorder(stream, { mimeType });
+  mediaRecorder.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data); };
+  mediaRecorder.onstop = () => {
+    stream.getTracks().forEach(t => t.stop());
+    show('screen-process');
+    setTimeout(() => processVideo(), 100);
+  };
+
+  mediaRecorder.start();
+
+  // barra de progreso
+  const prog = document.getElementById('prog');
+  const label = document.getElementById('timer-label');
+  const start = Date.now();
+  const dur = selectedSec * 1000;
+
+  const tick = setInterval(() => {
+    const elapsed = Date.now() - start;
+    const pct = Math.min(100, (elapsed / dur) * 100);
+    prog.style.width = pct + '%';
+    label.textContent = (elapsed / 1000).toFixed(1) + 's';
+    if (elapsed >= dur) {
+      clearInterval(tick);
+      mediaRecorder.stop();
+    }
+  }, 50);
+}
+
+// ── PROCESAR VÍDEO ─────────────────────────────────────────
+async function processVideo() {
+  setStatus('decodificando vídeo');
+
+  const blob = new Blob(chunks, { type: 'video/webm' });
+  const url  = URL.createObjectURL(blob);
+  const vid  = document.getElementById('player');
+  vid.src    = url;
+  await vid.load();
+  await new Promise(r => vid.onloadedmetadata = r);
+
+  const duration = vid.duration;
+  const FPS      = 24;
+  const nFrames  = Math.min(128, Math.floor(duration * FPS));
+  const dt       = duration / nFrames;
+
+  const hc  = document.getElementById('hidden');
+  hc.width  = SIZE;
+  hc.height = SIZE;
+  const ctx = hc.getContext('2d', { willReadFrequently: true });
+
+  setStatus('extrayendo frames');
+
+  // Extraer frames como arrays de gris
+  const frames = [];
+  for (let i = 0; i < nFrames; i++) {
+    vid.currentTime = i * dt;
+    await new Promise(r => { vid.onseeked = r; });
+    ctx.drawImage(vid, 0, 0, SIZE, SIZE);
+    const px = ctx.getImageData(0, 0, SIZE, SIZE).data;
+    const gray = new Float32Array(SIZE * SIZE);
+    for (let j = 0; j < SIZE * SIZE; j++) {
+      gray[j] = 0.299 * px[j*4] + 0.587 * px[j*4+1] + 0.114 * px[j*4+2];
+    }
+    frames.push(gray);
+    if (i % 10 === 0) setStatus(`extrayendo frames ${i}/${nFrames}`);
+  }
+
+  URL.revokeObjectURL(url);
+  setStatus('calculando movimiento');
+
+  // Sobel manual
+  function sobel(gray) {
+    const gx = new Float32Array(SIZE * SIZE);
+    const gy = new Float32Array(SIZE * SIZE);
+    for (let y = 1; y < SIZE-1; y++) {
+      for (let x = 1; x < SIZE-1; x++) {
+        const i = y*SIZE+x;
+        gx[i] = -gray[(y-1)*SIZE+(x-1)] + gray[(y-1)*SIZE+(x+1)]
+                -2*gray[y*SIZE+(x-1)]    + 2*gray[y*SIZE+(x+1)]
+                -gray[(y+1)*SIZE+(x-1)]  + gray[(y+1)*SIZE+(x+1)];
+        gy[i] = -gray[(y-1)*SIZE+(x-1)] - 2*gray[(y-1)*SIZE+x] - gray[(y-1)*SIZE+(x+1)]
+                +gray[(y+1)*SIZE+(x-1)] + 2*gray[(y+1)*SIZE+x] + gray[(y+1)*SIZE+(x+1)];
+      }
+    }
+    return { gx, gy };
+  }
+
+  // Acumular experimento A: R=X, G=Y, B=radial
+  const cx = SIZE/2, cy = SIZE/2;
+  const accR = new Float32Array(SIZE * SIZE);
+  const accG = new Float32Array(SIZE * SIZE);
+  const accB = new Float32Array(SIZE * SIZE);
+
+  // precompute radial unit vectors
+  const dx_r = new Float32Array(SIZE * SIZE);
+  const dy_r = new Float32Array(SIZE * SIZE);
+  for (let y = 0; y < SIZE; y++) {
+    for (let x = 0; x < SIZE; x++) {
+      const i = y*SIZE+x;
+      const ddx = x - cx, ddy = y - cy;
+      const norm = Math.sqrt(ddx*ddx + ddy*ddy) + 1e-6;
+      dx_r[i] = ddx / norm;
+      dy_r[i] = ddy / norm;
+    }
+  }
+
+  const UMBRAL = 8;
+
+  for (let f = 1; f < frames.length; f++) {
+    const diff = new Float32Array(SIZE * SIZE);
+    for (let i = 0; i < SIZE*SIZE; i++) diff[i] = frames[f][i] - frames[f-1][i];
+    const { gx, gy } = sobel(diff);
+
+    for (let i = 0; i < SIZE*SIZE; i++) {
+      const mag = Math.sqrt(gx[i]*gx[i] + gy[i]*gy[i]);
+      if (mag > UMBRAL) {
+        accR[i] += Math.abs(gx[i]);
+        accG[i] += Math.abs(gy[i]);
+        accB[i] += Math.abs(gx[i]*dx_r[i] + gy[i]*dy_r[i]);
+      }
+    }
+    if (f % 20 === 0) setStatus(`procesando frame ${f}/${frames.length}`);
+  }
+
+  setStatus('componiendo imagen');
+
+  // Normalizar y pintar
+  const maxR = Math.max(...accR), maxG = Math.max(...accG), maxB = Math.max(...accB);
+
+  const rc = document.getElementById('result-canvas');
+  rc.width = SIZE; rc.height = SIZE;
+  const rctx = rc.getContext('2d');
+  const imgData = rctx.createImageData(SIZE, SIZE);
+
+  for (let i = 0; i < SIZE*SIZE; i++) {
+    imgData.data[i*4]   = maxR > 0 ? Math.round(accR[i]/maxR*255) : 0; // R
+    imgData.data[i*4+1] = maxG > 0 ? Math.round(accG[i]/maxG*255) : 0; // G
+    imgData.data[i*4+2] = maxB > 0 ? Math.round(accB[i]/maxB*255) : 0; // B
+    imgData.data[i*4+3] = 255;
+  }
+
+  rctx.putImageData(imgData, 0, 0);
+  show('screen-result');
+}
+
+function setStatus(txt) {
+  document.getElementById('status-text').innerHTML = txt + '<span class="dots"></span>';
+}
+
+// ── GUARDAR ────────────────────────────────────────────────
+document.getElementById('btn-save').addEventListener('click', () => {
+  const rc  = document.getElementById('result-canvas');
+  const tmp = document.createElement('canvas');
+  tmp.width = 512; tmp.height = 512;
+  tmp.getContext('2d').drawImage(rc, 0, 0, 512, 512);
+  const a   = document.createElement('a');
+  const ts  = new Date().toISOString().replace(/[:.]/g,'-').slice(0,19);
+  a.download = `estela_${ts}.png`;
+  a.href     = tmp.toDataURL('image/png');
+  a.click();
+});
+
+// ── REINICIAR ──────────────────────────────────────────────
+document.getElementById('btn-retry').addEventListener('click', () => {
+  chunks = [];
+  document.getElementById('prog').style.width = '0%';
+  show('screen-idle');
+});
+</script>
+</body>
+</html>
